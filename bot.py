@@ -4,10 +4,12 @@ import json
 import os
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash"
+MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 PATCH = Path(os.environ.get("PATCH_FILE", "fix.patch"))
 
 
@@ -50,12 +52,8 @@ def pick_files(report):
     return [f for f in hit if not is_test(f)][:4], [f for f in hit if is_test(f)][:3]
 
 
-def call_gemini(prompt):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json"},
-    }
+def ask(model, body):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
@@ -64,6 +62,25 @@ def call_gemini(prompt):
     with urllib.request.urlopen(req, timeout=300) as res:
         parts = json.load(res)["candidates"][0]["content"]["parts"]
     return json.loads("".join(p.get("text", "") for p in parts))
+
+
+def call_gemini(prompt):
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
+    for model in MODELS:
+        for wait in (20, 60, 0):
+            try:
+                return ask(model, body)
+            except urllib.error.HTTPError as e:
+                print(f"{model}: HTTP {e.code}")
+                if e.code == 404:
+                    break
+                if e.code not in (429, 500, 503, 504):
+                    raise
+                time.sleep(wait)
+    sys.exit("Gemini is unavailable right now. Run the workflow again later.")
 
 
 def main():
